@@ -73,6 +73,25 @@ By default the sensor's `on` state is treated as *covered* and `off` as *uncover
 
 Leave the Fan Cover Sensor empty to disable this feature entirely; existing automations are unaffected.
 
+### Optional: External Temperature Sensor (automatic direction)
+
+The former **Temperature Sensor** input is now called **Internal Temperature Sensor** (existing automations keep working). Add an optional **External Temperature Sensor** for the outside air, and while Auto Fan is on the blueprint sets the fan direction for the best cooling:
+
+| Situation | Direction |
+|---|---|
+| Inside warmer than outside by at least the **Minimum Temperature Difference** | Reverse (air **in**): pull in the cooler outside air |
+| Outside warmer than inside by at least the **Minimum Temperature Difference** | Forward (air **out**): exhaust hot air instead of pulling hotter air in |
+| Difference smaller than that | Keep the current direction (no back-and-forth) |
+| External sensor unavailable | No direction change |
+
+Inputs:
+
+- **Internal Temperature Sensor** (required): inside temperature. Drives the fan speed, as before.
+- **External Temperature Sensor** (optional): outside temperature. Compared with the inside temperature to pick the direction. If left empty, the blueprint behaves exactly as before and never changes the direction.
+- **Minimum Temperature Difference**: how much warmer one side must be before the direction changes. Prevents flipping when inside and outside are about the same.
+
+Speed is still based on the Internal Temperature Sensor only. **Minimum Temperature Difference** defaults to 2 (in the selected threshold unit). With this ESPHome config, an automatic switch to Forward also turns off Ceiling Fan Mode. Leave the External Temperature Sensor empty to disable this feature.
+
 ### Install Auto Fan Blueprint
 
 To install the Smarty Van Auto Fan Blueprint, navigate to your Home Assistant [Blueprints](https://my.home-assistant.io/redirect/blueprints/) and click the "Import Blueprint" button.

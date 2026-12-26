@@ -3,10 +3,10 @@ blueprint:
   description: |
     ### Overview
     
-    This blueprint brings switchable thermostatic speed control to a 10-speed `Fan` (such as the MaxxAir fan) based on a `Temperature Sensor`.
+    This blueprint brings switchable thermostatic speed control to a 10-speed `Fan` (such as the MaxxAir fan) based on an `Internal Temperature Sensor`, and optional automatic direction control based on an `External Temperature Sensor`.
     *Note: This automation can be used with any Home Assistant fan, but will only set integer speeds between 1 and 10.*
     
-    When `Auto Fan Control` is on, `Fan` speed is linearly scaled between `Minimum Fan Speed` & `Maximum Fan Speed` using `Low / High Temperature Threshold` and `Temperature Sensor` values.
+    When `Auto Fan Control` is on, `Fan` speed is linearly scaled between `Minimum Fan Speed` & `Maximum Fan Speed` using `Low / High Temperature Threshold` and `Internal Temperature Sensor` values.
     
     ### Operation
     
@@ -21,12 +21,24 @@ blueprint:
 
     By default, the sensor's `on` state is treated as *covered* and `off` as *uncovered*. If your sensor is reversed — for example a door/window sensor (device_class `door` or `opening`) that reports `on` when **open** — enable `Invert Cover Sensor` to flip the interpretation. Leave `Fan Cover Sensor` empty to disable this feature.
 
+    ### Optional: External Temperature Sensor (automatic direction)
+
+    Optionally select an `External Temperature Sensor` (outside air). While `Auto Fan Control` is on, the `Fan` direction is then set for the best cooling:
+
+    - **Inside warmer than outside** by at least the `Minimum Temperature Difference`: **Reverse** (MaxxAir: air **in**), pulling in the cooler outside air.
+    - **Outside warmer than inside** by at least the `Minimum Temperature Difference`: **Forward** (MaxxAir: air **out**), exhausting hot air instead of pulling hotter air in.
+    - **Difference smaller than that**: the current direction is kept, so the fan does not flip back and forth.
+    - **External sensor unavailable**: the direction is not changed.
+
+    Speed is still based on the `Internal Temperature Sensor` only. Your fan must support direction. Leave `External Temperature Sensor` empty to disable this feature.
+
     ### Notes
-    
+
     - If needed, create an [input_boolean helper](https://www.home-assistant.io/integrations/input_boolean/) to use for `Auto Fan Control` (this can be done in *Settings -> Devices & Services -> Helpers*)
-    - The `Fan` speed will be updated only when the `Auto Fan Control` (input boolean or switch) is on and when the `Temperature Sensor` entity's state updates
+    - The `Fan` speed will be updated only when the `Auto Fan Control` (input boolean or switch) is on and when the `Internal Temperature Sensor` (or `External Temperature Sensor`) entity's state updates
     - `Auto Fan Control` will only turn your `Fan` off if you turn `Auto Fan Control` off
     - If a `Fan Cover Sensor` is configured, temperature-driven speed changes are suppressed while the cover is closed
+    - With the MaxxAir ESPHome config, an automatic switch to Forward also turns off Ceiling Fan Mode
 
     **Created by:** [Smarty Van](https://www.youtube.com/@SmartyVan)
   domain: automation
@@ -68,12 +80,36 @@ blueprint:
       selector:
         boolean:
     temp_sensor:
-      name: Temperature Sensor
-      description: "Select the sensor that provides the temperature that should be used for Auto Fan. Note: The temperature unit (°C or °F) will be derived automatically."
+      name: Internal Temperature Sensor
+      description: "Select the sensor that provides the inside temperature that should be used for Auto Fan. Note: The temperature unit (°C or °F) will be derived automatically."
       selector:
         entity:
           domain: sensor
           device_class: temperature
+    outside_temp_sensor:
+      name: External Temperature Sensor (Optional)
+      description: >
+        Optionally select a sensor for the outside temperature. While Auto Fan Control is on,
+        the fan direction is set automatically: Reverse (air in) when inside is warmer than
+        outside, Forward (air out) when outside is warmer. The fan must support direction.
+        Leave empty to disable this feature.
+      default: []
+      selector:
+        entity:
+          domain: sensor
+          device_class: temperature
+    direction_threshold:
+      name: Minimum Temperature Difference
+      description: >
+        Minimum difference between inside and outside temperature (in the selected threshold
+        unit) before the fan direction changes. Within this band the current direction is kept.
+      default: 2
+      selector:
+        number:
+          min: 0
+          max: 10
+          step: 0.5
+          unit_of_measurement: ""
     threshold_unit:
       name: Threshold Temperature Unit
       description: >
@@ -133,6 +169,9 @@ trigger:
   - platform: state
     entity_id: !input temp_sensor
     enabled: true
+  # Trigger when the optional external temperature sensor updates.
+  - platform: state
+    entity_id: !input outside_temp_sensor
   # Trigger when the auto fan control turns on.
   - platform: state
     entity_id: !input auto_fan_boolean
@@ -176,6 +215,8 @@ action:
       cover_sensor: !input cover_sensor
       cover_invert: !input cover_invert
       temp_sensor: !input temp_sensor
+      outside_temp_sensor: !input outside_temp_sensor
+      direction_threshold: !input direction_threshold
       threshold_unit: !input threshold_unit
       low_threshold: !input low_threshold
       high_threshold: !input high_threshold
@@ -231,6 +272,22 @@ action:
           {{ max_speed_val }}
         {% else %}
           {{ (((sensor_val - low) / (high - low)) * (max_speed_val - min_speed_val) + min_speed_val) | round(0) | int }}
+        {% endif %}
+      # Desired direction from inside vs. outside temperature: 'reverse' (air in), 'forward' (air out),
+      # or '' to leave the direction unchanged (no external sensor, invalid reading, or difference below the minimum).
+      newDirection: >
+        {% set outside_configured = outside_temp_sensor not in ([], none, '') %}
+        {% if outside_configured and states(outside_temp_sensor) | is_number and states(temp_sensor) | is_number %}
+          {% set t = states(outside_temp_sensor) | float %}
+          {% set u = state_attr(outside_temp_sensor, 'unit_of_measurement') or '' %}
+          {% if 'F' in u and threshold_unit == '°C' %}
+            {% set t = (t - 32) * 5 / 9 %}
+          {% elif 'C' in u and threshold_unit == '°F' %}
+            {% set t = t * 9 / 5 + 32 %}
+          {% endif %}
+          {% set diff = (sensor_temp | float) - t %}
+          {% set h = direction_threshold | float %}
+          {% if diff >= h %}reverse{% elif diff <= -h %}forward{% endif %}
         {% endif %}
   - choose:
       # Branch 0a: If the fan cover became covered, turn the fan off and disable auto fan control.
@@ -334,6 +391,23 @@ action:
       # And, if a cover sensor is configured, only when it is uncovered.
       - condition: template
         value_template: "{{ not cover_configured or not (cover_covered | bool) }}"
+      # Set the direction first: while the fan is off this sends no IR, so turning on sends one code
+      # with the right direction. If the fan is running, wait so two IR codes are not sent back to back.
+      - if:
+          - condition: template
+            value_template: "{{ newDirection | trim in ['forward', 'reverse'] and newDirection | trim != currentDirection }}"
+        then:
+          - service: fan.set_direction
+            target:
+              entity_id: !input fan_entity
+            data:
+              direction: "{{ newDirection | trim }}"
+          - if:
+              - condition: state
+                entity_id: !input fan_entity
+                state: "on"
+            then:
+              - delay: 2
       - choose:
           # Update the fan speed if the computed percentage differs from the current percentage,
           # or if auto mode was just turned on.
