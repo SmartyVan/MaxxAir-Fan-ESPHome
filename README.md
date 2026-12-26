@@ -84,6 +84,12 @@ The former **Temperature Sensor** input is now called **Internal Temperature Sen
 | Difference smaller than that | Keep the current direction (no back-and-forth) |
 | External sensor unavailable | No direction change |
 
+Inputs:
+
+- **Internal Temperature Sensor** (required): inside temperature. Drives the fan speed, as before.
+- **External Temperature Sensor** (optional): outside temperature. Compared with the inside temperature to pick the direction. If left empty, the blueprint behaves exactly as before and never changes the direction.
+- **Minimum Temperature Difference**: how much warmer one side must be before the direction changes. Prevents flipping when inside and outside are about the same.
+
 Speed is still based on the Internal Temperature Sensor only. **Minimum Temperature Difference** defaults to 2 (in the selected threshold unit). With this ESPHome config, an automatic switch to Forward also turns off Ceiling Fan Mode. Leave the External Temperature Sensor empty to disable this feature.
 
 ### Install Auto Fan Blueprint
