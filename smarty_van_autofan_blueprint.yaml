@@ -391,6 +391,23 @@ action:
       # And, if a cover sensor is configured, only when it is uncovered.
       - condition: template
         value_template: "{{ not cover_configured or not (cover_covered | bool) }}"
+      # Set the direction first: while the fan is off this sends no IR, so turning on sends one code
+      # with the right direction. If the fan is running, wait so two IR codes are not sent back to back.
+      - if:
+          - condition: template
+            value_template: "{{ newDirection | trim in ['forward', 'reverse'] and newDirection | trim != currentDirection }}"
+        then:
+          - service: fan.set_direction
+            target:
+              entity_id: !input fan_entity
+            data:
+              direction: "{{ newDirection | trim }}"
+          - if:
+              - condition: state
+                entity_id: !input fan_entity
+                state: "on"
+            then:
+              - delay: 2
       - choose:
           # Update the fan speed if the computed percentage differs from the current percentage,
           # or if auto mode was just turned on.
@@ -407,16 +424,6 @@ action:
                   entity_id: !input fan_entity
                 data:
                   percentage: "{{ newSpeed * 10 }}"
-      # Set the direction for best cooling if an external sensor gives a clear answer.
-      - if:
-          - condition: template
-            value_template: "{{ newDirection | trim in ['forward', 'reverse'] and newDirection | trim != currentDirection }}"
-        then:
-          - service: fan.set_direction
-            target:
-              entity_id: !input fan_entity
-            data:
-              direction: "{{ newDirection | trim }}"
 
 mode: queued
 max: 10
